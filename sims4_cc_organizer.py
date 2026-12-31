@@ -6,6 +6,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -15,6 +16,10 @@ import webbrowser
 import zipfile
 from email.message import Message
 from pathlib import Path
+
+VERSION = "1.1.0"  # 새 버전을 올릴 때마다 이 숫자를 올린다
+UPDATE_URL = ("https://raw.githubusercontent.com/whdzla/sims4-cc-organizer/"
+              "main/sims4_cc_organizer.py")
 
 TRAY_EXT = {".trayitem", ".householdbinary", ".hhi", ".sgi", ".blueprint",
             ".bpi", ".room", ".rmi"}
@@ -253,6 +258,31 @@ def watch(folder, before, stop, handle, interval=2):
         last = now
 
 
+def version_tuple(text):
+    return tuple(int(n) for n in text.split("."))
+
+
+def check_update(url=UPDATE_URL):
+    """더 높은 버전이 있으면 (버전, 코드), 없으면 None."""
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        code = r.read()
+    m = re.search(rb'^VERSION = "(\d+(?:\.\d+)*)"', code, re.M)
+    if not m or version_tuple(m[1].decode()) <= version_tuple(VERSION):
+        return None
+    compile(code, "update", "exec")  # 잘렸거나 문법이 깨진 파일은 적용하지 않는다
+    return m[1].decode(), code
+
+
+def apply_update(code, path):
+    """기존 파일을 .bak으로 백업한 뒤 새 코드로 바꾼다."""
+    path = Path(path)
+    shutil.copy2(path, path.with_name(path.name + ".bak"))
+    new = path.with_name(path.name + ".new")
+    new.write_bytes(code)
+    os.replace(new, path)
+
+
 def main():
     import tkinter as tk
     from tkinter import filedialog, messagebox, scrolledtext
@@ -378,6 +408,36 @@ def main():
             output.config(state="disabled")
         root.after(200, pump)
 
+    updates = queue.Queue()
+
+    def check():
+        try:
+            updates.put(check_update())
+        except Exception as e:  # 인터넷이 안 돼도 프로그램은 계속 사용 가능
+            log(f"업데이트 확인 실패: {e}")
+
+    def offer():
+        busy = worker[0] and worker[0].is_alive()
+        if updates.empty() or busy:  # 작업 중에는 작업이 끝난 뒤 묻는다
+            return root.after(500, offer)
+        found = updates.get()
+        if not found:
+            return
+        version, code = found
+        if not messagebox.askyesno(
+                "업데이트", f"새 버전 {version}이 있습니다 (현재 {VERSION}).\n"
+                "업데이트하고 다시 시작할까요?\n(입력한 링크와 추가한 파일은 지워집니다)"):
+            return
+        try:
+            apply_update(code, __file__)
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve())])
+        except OSError as e:
+            return messagebox.showerror("업데이트 실패", str(e))
+        root.destroy()
+
+    root.title(f"심즈4 CC 정리기 {VERSION}")
+    threading.Thread(target=check, daemon=True).start()
+    offer()
     pump()
     root.mainloop()
 
